@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useCart } from "@/context/CartContext";
 import { formatPrice, CURRENCY_LABEL } from "@/lib/pricing";
 import { buildCartMessage, buildLocationUrl } from "@/lib/whatsapp";
@@ -12,15 +12,47 @@ interface CartDrawerProps {
 }
 
 type LocationStatus = "idle" | "loading" | "granted" | "error";
+type AutoSendStatus = "idle" | "sending" | "sent" | "error";
 
 export default function CartDrawer({ siteName, onClose }: CartDrawerProps) {
   const { items, updateQuantity, removeItem, clear, totalPrice } = useCart();
   const [locationStatus, setLocationStatus] = useState<LocationStatus>("idle");
   const [locationUrl, setLocationUrl] = useState<string | null>(null);
+  const [autoSendAvailable, setAutoSendAvailable] = useState(false);
+  const [autoSendStatus, setAutoSendStatus] = useState<AutoSendStatus>("idle");
+
+  useEffect(() => {
+    fetch("/api/whatsapp/send")
+      .then((res) => res.json())
+      .then((data) => setAutoSendAvailable(Boolean(data?.configured)))
+      .catch(() => setAutoSendAvailable(false));
+  }, []);
 
   function handleOrderConfirmed() {
     clear();
     onClose();
+  }
+
+  async function handleAutoSend() {
+    setAutoSendStatus("sending");
+    try {
+      const message = buildCartMessage(items, siteName, locationUrl ?? undefined);
+      const res = await fetch("/api/whatsapp/send", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ message }),
+      });
+      const data = await res.json().catch(() => ({}) as { sent?: boolean });
+      if (res.ok && data.sent) {
+        setAutoSendStatus("sent");
+        clear();
+        setTimeout(onClose, 1500);
+      } else {
+        setAutoSendStatus("error");
+      }
+    } catch {
+      setAutoSendStatus("error");
+    }
   }
 
   function handleShareLocation() {
@@ -150,10 +182,41 @@ export default function CartDrawer({ siteName, onClose }: CartDrawerProps) {
               )}
             </div>
 
-            <WhatsAppOrderLinks
-              message={buildCartMessage(items, siteName, locationUrl ?? undefined)}
-              onLinkClick={handleOrderConfirmed}
-            />
+            {autoSendAvailable && (
+              <div className="flex flex-col gap-2">
+                <button
+                  type="button"
+                  onClick={handleAutoSend}
+                  disabled={autoSendStatus === "sending" || autoSendStatus === "sent"}
+                  className="w-full rounded-xl bg-ember-600 py-2.5 text-sm font-bold text-white transition hover:bg-ember-700 disabled:opacity-70"
+                >
+                  {autoSendStatus === "sending"
+                    ? "جاري إرسال الطلب..."
+                    : autoSendStatus === "sent"
+                      ? "✓ تم إرسال طلبك إلى المطعم"
+                      : "تأكيد الطلب (إرسال تلقائي)"}
+                </button>
+                {autoSendStatus === "error" && (
+                  <p className="text-center text-xs text-red-500">
+                    تعذر الإرسال التلقائي، استخدم أزرار واتساب أدناه
+                  </p>
+                )}
+              </div>
+            )}
+
+            {autoSendStatus !== "sent" && (
+              <>
+                {autoSendAvailable && (
+                  <p className="text-center text-xs font-semibold text-charcoal-400 dark:text-charcoal-400">
+                    أو أرسل الطلب يدوياً عبر واتساب
+                  </p>
+                )}
+                <WhatsAppOrderLinks
+                  message={buildCartMessage(items, siteName, locationUrl ?? undefined)}
+                  onLinkClick={handleOrderConfirmed}
+                />
+              </>
+            )}
 
             <button
               type="button"
